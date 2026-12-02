@@ -127,4 +127,7 @@ Under the **Settings** tab in the app:
 - **Currency**: Switch between `₹`, `$`, `€`, `£`, etc.
 - **Static Monthly Templates**: Customize your monthly recurring templates, change their estimated amounts, or add new ones (e.g., Water Cans, Netflix, Newspaper, Cleaner, etc.).
 - **Merchants & Default Categories**: Configure your go-to merchants (e.g., Blinkit, Zepto, DMart, Bisleri, Urban Company) with default categories for 1-tap quick-picks and automatic categorization when logging expenses.
+- **Auto JSON File Sync (GitHub Gist & Local Disk/Server)**:
+  - **GitHub Gist Sync**: Connect a GitHub token (`gist` scope) to automatically push every entry to a private `hisaab_data.json` Gist and keep your iPhone PWA & Chrome in sync.
+  - **Local JSON Auto-Save**: On Desktop Chrome/Edge, link a `.json` file directly on disk (via File System Access API), or run `server.py` to auto-write `hisaab_data.json` locally.
 - **Data Backup**: Export a JSON file of your expenses anytime, or restore from a previous backup.

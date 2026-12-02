@@ -3,3 +3,5 @@
 __pycache__/
 .vscode/
 .idea/
+hisaab_data.json
+hisaab_data.json.tmp

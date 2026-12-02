@@ -309,9 +309,68 @@
         </div>
       </div>
 
-      <!-- Data Backup & Restore -->
+      <!-- Auto JSON Sync via GitHub Gist (Works on iPhone PWA & Chrome) -->
       <div class="settings-group">
-        <div class="settings-group-title">Data Backup</div>
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+          <div class="settings-group-title" style="margin-bottom: 0;">Auto JSON Sync (GitHub Gist)</div>
+          <span class="splitwise-status-tag" id="gistStatusBadge">Not Connected</span>
+        </div>
+        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.4;">
+          Automatically saves every change to a private <code>hisaab_data.json</code> file on GitHub Gist and keeps iPhone & Chrome in sync.
+        </p>
+
+        <div class="form-group">
+          <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
+            <span>GitHub Token (<code>gist</code> scope)</span>
+            <a href="https://github.com/settings/tokens/new?scopes=gist&description=Hisaab+JSON+Sync" target="_blank" rel="noopener" style="color: var(--accent-text); font-size: 11px; text-decoration: none; font-weight: 500;">Create Token ↗</a>
+          </label>
+          <input type="password" class="form-input" id="settingsGistToken" placeholder="ghp_... or github_pat_...">
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Gist ID (Optional — auto-creates private Gist if blank)</label>
+          <input type="text" class="form-input" id="settingsGistId" placeholder="Leave blank to create new hisaab_data.json Gist">
+        </div>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+          <button type="button" class="btn-primary" id="gistConnectBtn" style="flex: 1 1 130px; padding: 10px 14px; font-size: 13px;">
+            Connect & Sync
+          </button>
+          <button type="button" class="btn-secondary" id="gistPullBtn" style="display: none; flex: 1 1 100px; margin-top: 0; padding: 10px 14px; font-size: 13px;">
+            Pull Latest
+          </button>
+          <button type="button" class="btn-secondary" id="gistDisconnectBtn" style="display: none; flex: 0 0 auto; margin-top: 0; padding: 10px 14px; font-size: 13px; color: var(--danger);">
+            Disconnect
+          </button>
+        </div>
+
+        <div id="gistLastSyncInfo" style="font-size: 11px; color: var(--text-muted); display: none;"></div>
+      </div>
+
+      <!-- Data Backup & Local JSON File Auto-Save -->
+      <div class="settings-group">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+          <div class="settings-group-title" style="margin-bottom: 0;">Local JSON File & Backup</div>
+          <span class="splitwise-status-tag" id="localJsonStatusBadge" style="display: none;">Auto-Save On</span>
+        </div>
+
+        <div id="localJsonSection" style="margin-bottom: 10px;">
+          <div id="localJsonStatusText" style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; line-height: 1.4;">
+            Link a local <code>.json</code> file on Desktop Chrome/Edge to auto-write every entry directly to disk.
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <button type="button" class="btn-secondary" id="linkLocalJsonBtn" style="flex: 1 1 160px; margin-top: 0;">
+              Link Local JSON File (Auto-Save)
+            </button>
+            <button type="button" class="btn-primary" id="resumeLocalJsonBtn" style="display: none; flex: 1 1 160px; padding: 10px 14px; font-size: 13px;">
+              Resume Auto-Save
+            </button>
+            <button type="button" class="btn-secondary" id="unlinkLocalJsonBtn" style="display: none; flex: 0 0 auto; margin-top: 0; color: var(--danger);">
+              Unlink
+            </button>
+          </div>
+        </div>
+
         <button class="btn-secondary" id="exportDataBtn">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           Export Data Backup (JSON)
@@ -327,7 +386,7 @@
       <div class="settings-group" style="border: 1px dashed var(--border-medium);">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
           <div class="settings-group-title" style="margin-bottom: 0;">App Updates & PWA</div>
-          <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">v8</span>
+          <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">v9</span>
         </div>
         <button type="button" class="btn-secondary" id="checkUpdateBtn" style="margin-bottom: 12px;">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>

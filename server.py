@@ -14,6 +14,7 @@ import urllib.error
 import json
 
 PORT = 8080
+LOCAL_DATA_FILE = 'hisaab_data.json'
 
 def get_local_ip():
     """Finds the local IP address of this machine on the Wi-Fi network."""
@@ -36,7 +37,7 @@ class PWAHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
-        if self.path.startswith('/api/splitwise/'):
+        if self.path.startswith('/api/'):
             self.send_response(200)
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
@@ -49,15 +50,64 @@ class PWAHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/api/splitwise/'):
             self.handle_splitwise_proxy()
+        elif self.path == '/api/local-json':
+            self.handle_local_json_get()
         else:
             super().do_GET()
 
     def do_POST(self):
         if self.path.startswith('/api/splitwise/'):
             self.handle_splitwise_proxy()
+        elif self.path == '/api/local-json':
+            self.handle_local_json_post()
         else:
             self.send_response(404)
             self.end_headers()
+
+    def handle_local_json_get(self):
+        data_path = os.path.join(os.getcwd(), LOCAL_DATA_FILE)
+        if os.path.exists(data_path):
+            try:
+                with open(data_path, 'rb') as f:
+                    body = f.read()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except Exception as e:
+                body = json.dumps({'error': str(e)}).encode('utf-8')
+                self.send_response(500)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps({'exists': False}).encode('utf-8'))
+
+    def handle_local_json_post(self):
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            raw = self.rfile.read(content_length)
+            parsed = json.loads(raw.decode('utf-8'))
+            data_path = os.path.join(os.getcwd(), LOCAL_DATA_FILE)
+            tmp_path = data_path + '.tmp'
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                json.dump(parsed, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, data_path)
+
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'ok': True, 'file': LOCAL_DATA_FILE}).encode('utf-8'))
+        except Exception as e:
+            self.send_response(500)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps({'ok': False, 'error': str(e)}).encode('utf-8'))
 
     def handle_splitwise_proxy(self):
         target_path = self.path[len('/api/splitwise/'):]

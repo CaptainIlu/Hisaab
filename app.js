@@ -62,8 +62,12 @@
       splitwiseGroupName: '',
       splitwiseUserMemberId: '',
       splitwiseFlatmateMemberId: '',
-      splitwiseProxyUrl: ''
+      splitwiseProxyUrl: '',
+      gistToken: '',
+      gistId: '',
+      gistLastSync: ''
     },
+    lastModifiedAt: '',
     activeTab: 'expenses',
     currentMonth: getTodayMonthString(), // 'YYYY-MM'
     activeFilter: 'all', // 'all' | 'pending' | 'synced'
@@ -132,7 +136,7 @@
       } else {
         // First run: start with an empty expense list (never insert sample/dummy expenses)
         state.expenses = [];
-        saveData();
+        saveData({ skipRemoteSync: true });
       }
       applyTheme();
     } catch (e) {
@@ -141,19 +145,565 @@
     }
   }
 
-  function saveData() {
+  function buildJsonBackupPayload(includeLocalSecrets = false) {
+    const cleanSettings = { ...state.settings };
+    if (!includeLocalSecrets) {
+      delete cleanSettings.gistToken;
+      delete cleanSettings.splitwiseApiKey;
+    }
+    return {
+      expenses: state.expenses,
+      recurringTemplates: state.recurringTemplates,
+      merchants: state.merchants,
+      processedRecurringMonths: state.processedRecurringMonths,
+      dismissedRecurringBanners: state.dismissedRecurringBanners,
+      skippedRecurring: state.skippedRecurring || {},
+      settings: cleanSettings,
+      lastModifiedAt: state.lastModifiedAt || new Date().toISOString()
+    };
+  }
+
+  function saveData(options = {}) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        expenses: state.expenses,
-        recurringTemplates: state.recurringTemplates,
-        merchants: state.merchants,
-        processedRecurringMonths: state.processedRecurringMonths,
-        dismissedRecurringBanners: state.dismissedRecurringBanners,
-        skippedRecurring: state.skippedRecurring || {},
-        settings: state.settings
-      }));
+      if (!options.preserveTimestamp) {
+        state.lastModifiedAt = new Date().toISOString();
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(buildJsonBackupPayload(true)));
     } catch (e) {
       console.error('Failed to save data:', e);
+    }
+
+    if (!options.skipRemoteSync) {
+      scheduleLocalFileWrite();
+      scheduleGistSync();
+    }
+  }
+
+  // --- Auto JSON Sync: Local Disk (File System Access API & server.py) + GitHub Gist ---
+  const GIST_FILENAME = 'hisaab_data.json';
+  const FS_DB_NAME = 'hisaab_fs_db';
+  const FS_STORE_NAME = 'handles';
+  const FS_HANDLE_KEY = 'localJsonHandle';
+
+  let localFileHandle = null;
+  let localFileStatus = 'none'; // 'none' | 'active' | 'needs_permission' | 'unsupported'
+  let serverJsonAvailable = false;
+  let localWriteTimer = null;
+  let isWritingLocalFile = false;
+  let gistSyncTimer = null;
+  let gistSyncStatus = 'idle'; // 'idle' | 'syncing' | 'synced' | 'error'
+  let gistSyncError = '';
+
+  function openFsDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(FS_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(FS_STORE_NAME)) {
+          req.result.createObjectStore(FS_STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function saveLocalFileHandle(handle) {
+    try {
+      const db = await openFsDb();
+      const tx = db.transaction(FS_STORE_NAME, 'readwrite');
+      tx.objectStore(FS_STORE_NAME).put(handle, FS_HANDLE_KEY);
+      await new Promise((res, rej) => {
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch (e) {
+      console.warn('Could not persist file handle:', e);
+    }
+  }
+
+  async function loadLocalFileHandle() {
+    try {
+      const db = await openFsDb();
+      const tx = db.transaction(FS_STORE_NAME, 'readonly');
+      const req = tx.objectStore(FS_STORE_NAME).get(FS_HANDLE_KEY);
+      return await new Promise((res, rej) => {
+        req.onsuccess = () => res(req.result || null);
+        req.onerror = () => rej(req.error);
+      });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function clearLocalFileHandle() {
+    localFileHandle = null;
+    localFileStatus = (typeof window !== 'undefined' && 'showSaveFilePicker' in window) ? 'none' : 'unsupported';
+    try {
+      const db = await openFsDb();
+      const tx = db.transaction(FS_STORE_NAME, 'readwrite');
+      tx.objectStore(FS_STORE_NAME).delete(FS_HANDLE_KEY);
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  async function initLocalJsonPersistence() {
+    // 1. Probe local server.py /api/local-json if on localhost / 8080
+    const isLocalServer = typeof window !== 'undefined' && (
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      window.location.port === '8080'
+    );
+    if (isLocalServer && typeof fetch !== 'undefined') {
+      try {
+        const resp = await fetch('/api/local-json');
+        if (resp.ok) {
+          const data = await resp.json();
+          serverJsonAvailable = true;
+          if (data && Array.isArray(data.expenses) && state.expenses.length === 0 && data.expenses.length > 0) {
+            applyRemoteBackupData(data);
+            showToast(`Loaded ${data.expenses.length} entries from hisaab_data.json`);
+          } else if (state.expenses.length > 0 && data && data.exists === false) {
+            writeServerJsonFile();
+          }
+        }
+      } catch (e) {
+        serverJsonAvailable = false;
+      }
+    }
+
+    // 2. Restore Desktop Chrome/Edge File System Access handle
+    if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+      const saved = await loadLocalFileHandle();
+      if (saved) {
+        localFileHandle = saved;
+        try {
+          const perm = await saved.queryPermission({ mode: 'readwrite' });
+          localFileStatus = perm === 'granted' ? 'active' : 'needs_permission';
+        } catch (e) {
+          localFileStatus = 'needs_permission';
+        }
+      } else {
+        localFileStatus = 'none';
+      }
+    } else {
+      localFileStatus = 'unsupported';
+    }
+
+    renderSettingsView();
+  }
+
+  async function writeServerJsonFile() {
+    if (!serverJsonAvailable || typeof fetch === 'undefined') return;
+    try {
+      await fetch('/api/local-json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildJsonBackupPayload(true))
+      });
+    } catch (e) {
+      console.warn('Local server JSON auto-save failed:', e);
+    }
+  }
+
+  async function writeBrowserFileHandle() {
+    if (!localFileHandle || localFileStatus !== 'active' || isWritingLocalFile) return;
+    isWritingLocalFile = true;
+    try {
+      const writable = await localFileHandle.createWritable();
+      await writable.write(JSON.stringify(buildJsonBackupPayload(true), null, 2));
+      await writable.close();
+    } catch (e) {
+      console.warn('Local file auto-save failed:', e);
+      localFileStatus = 'needs_permission';
+      renderSettingsView();
+    } finally {
+      isWritingLocalFile = false;
+    }
+  }
+
+  function scheduleLocalFileWrite() {
+    if (!serverJsonAvailable && (!localFileHandle || localFileStatus !== 'active')) return;
+    if (localWriteTimer) clearTimeout(localWriteTimer);
+    localWriteTimer = setTimeout(() => {
+      if (serverJsonAvailable) writeServerJsonFile();
+      if (localFileHandle && localFileStatus === 'active') writeBrowserFileHandle();
+    }, 350);
+  }
+
+  async function linkLocalJsonFile() {
+    if (typeof window === 'undefined' || !('showSaveFilePicker' in window)) {
+      showToast('Direct disk picker requires Desktop Chrome/Edge. Use GitHub Gist Sync on iPhone!');
+      return;
+    }
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: 'hisaab_data.json',
+        types: [{ description: 'JSON File', accept: { 'application/json': ['.json'] } }]
+      });
+      localFileHandle = handle;
+      localFileStatus = 'active';
+      await saveLocalFileHandle(handle);
+      await writeBrowserFileHandle();
+      renderSettingsView();
+      showToast(`Auto-saving to ${handle.name}`);
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        showToast(`Could not link file: ${err.message || err}`);
+      }
+    }
+  }
+
+  async function resumeLocalJsonFile() {
+    if (!localFileHandle) return;
+    try {
+      const perm = await localFileHandle.requestPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
+        localFileStatus = 'active';
+        await writeBrowserFileHandle();
+        renderSettingsView();
+        showToast(`Resumed auto-save to ${localFileHandle.name}`);
+      }
+    } catch (err) {
+      showToast('Permission denied for local file');
+    }
+  }
+
+  function applyRemoteBackupData(remoteData) {
+    if (!remoteData || !Array.isArray(remoteData.expenses)) return false;
+    const localGistToken = state.settings.gistToken;
+    const localGistId = state.settings.gistId;
+    const localSwKey = state.settings.splitwiseApiKey;
+
+    state = {
+      ...state,
+      expenses: remoteData.expenses,
+      recurringTemplates: Array.isArray(remoteData.recurringTemplates) ? remoteData.recurringTemplates : state.recurringTemplates,
+      merchants: Array.isArray(remoteData.merchants) ? remoteData.merchants : state.merchants,
+      processedRecurringMonths: remoteData.processedRecurringMonths || state.processedRecurringMonths,
+      dismissedRecurringBanners: remoteData.dismissedRecurringBanners || state.dismissedRecurringBanners,
+      skippedRecurring: remoteData.skippedRecurring || state.skippedRecurring,
+      settings: {
+        ...state.settings,
+        ...(remoteData.settings || {}),
+        gistToken: localGistToken,
+        gistId: localGistId,
+        splitwiseApiKey: (remoteData.settings && remoteData.settings.splitwiseApiKey) || localSwKey,
+        theme: 'nordic-paper'
+      },
+      lastModifiedAt: remoteData.lastModifiedAt || new Date().toISOString()
+    };
+
+    saveData({ skipRemoteSync: true, preserveTimestamp: true });
+    scheduleLocalFileWrite();
+    render();
+    return true;
+  }
+
+  const GistSyncService = {
+    async request(path, options = {}) {
+      const token = (state.settings.gistToken || '').trim();
+      if (!token) throw new Error('GitHub token is required.');
+
+      const resp = await fetch(`https://api.github.com${path}`, {
+        ...options,
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          ...(options.headers || {})
+        }
+      });
+
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        const msg = (data && data.message) ? data.message : `GitHub API Error (${resp.status})`;
+        throw new Error(msg);
+      }
+      return data;
+    },
+
+    async getUser() {
+      return this.request('/user');
+    },
+
+    async getGist(gistId) {
+      return this.request(`/gists/${encodeURIComponent(gistId)}`);
+    },
+
+    async createGist(contentStr) {
+      return this.request('/gists', {
+        method: 'POST',
+        body: JSON.stringify({
+          description: 'Hisaab Flatmate Expenses Auto-Sync JSON',
+          public: false,
+          files: {
+            [GIST_FILENAME]: { content: contentStr }
+          }
+        })
+      });
+    },
+
+    async updateGist(gistId, contentStr) {
+      return this.request(`/gists/${encodeURIComponent(gistId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          files: {
+            [GIST_FILENAME]: { content: contentStr }
+          }
+        })
+      });
+    }
+  };
+
+  function isGistConfigured() {
+    return Boolean(state.settings.gistToken && state.settings.gistId);
+  }
+
+  function scheduleGistSync() {
+    if (!isGistConfigured()) return;
+    if (gistSyncTimer) clearTimeout(gistSyncTimer);
+    gistSyncStatus = 'syncing';
+    gistSyncError = '';
+    updateGistStatusUI();
+
+    gistSyncTimer = setTimeout(() => {
+      pushToGist(true);
+    }, 1200);
+  }
+
+  async function pushToGist(silent = false) {
+    if (!isGistConfigured()) return;
+    gistSyncStatus = 'syncing';
+    gistSyncError = '';
+    updateGistStatusUI();
+
+    try {
+      const contentStr = JSON.stringify(buildJsonBackupPayload(false), null, 2);
+      await GistSyncService.updateGist(state.settings.gistId, contentStr);
+      state.settings.gistLastSync = new Date().toISOString();
+      gistSyncStatus = 'synced';
+      saveData({ skipRemoteSync: true, preserveTimestamp: true });
+      updateGistStatusUI();
+      if (!silent) showToast('Synced entries to GitHub Gist!');
+    } catch (err) {
+      gistSyncStatus = 'error';
+      gistSyncError = err.message || 'Sync failed';
+      updateGistStatusUI();
+      if (!silent) showToast(`Gist sync failed: ${gistSyncError}`);
+    }
+  }
+
+  async function pullFromGist(silent = false) {
+    if (!isGistConfigured()) return;
+    gistSyncStatus = 'syncing';
+    gistSyncError = '';
+    updateGistStatusUI();
+
+    try {
+      const gist = await GistSyncService.getGist(state.settings.gistId);
+      const file = gist.files && (gist.files[GIST_FILENAME] || Object.values(gist.files)[0]);
+      if (!file || !file.content) {
+        gistSyncStatus = 'synced';
+        updateGistStatusUI();
+        if (!silent) showToast('Gist is currently empty');
+        return false;
+      }
+
+      const remoteData = JSON.parse(file.content);
+      if (remoteData && Array.isArray(remoteData.expenses)) {
+        applyRemoteBackupData(remoteData);
+        state.settings.gistLastSync = new Date().toISOString();
+        gistSyncStatus = 'synced';
+        saveData({ skipRemoteSync: true, preserveTimestamp: true });
+        updateGistStatusUI();
+        if (!silent) showToast(`Pulled ${remoteData.expenses.length} expenses from Gist`);
+        return true;
+      }
+      throw new Error('Invalid JSON structure in Gist.');
+    } catch (err) {
+      gistSyncStatus = 'error';
+      gistSyncError = err.message || 'Pull failed';
+      updateGistStatusUI();
+      if (!silent) showToast(`Gist pull failed: ${gistSyncError}`);
+      return false;
+    }
+  }
+
+  async function checkGistForNewerUpdates() {
+    if (!isGistConfigured() || gistSyncTimer) return;
+    try {
+      const gist = await GistSyncService.getGist(state.settings.gistId);
+      const file = gist.files && (gist.files[GIST_FILENAME] || Object.values(gist.files)[0]);
+      if (!file || !file.content) return;
+      const remoteData = JSON.parse(file.content);
+      if (!remoteData || !Array.isArray(remoteData.expenses)) return;
+
+      const remoteTime = remoteData.lastModifiedAt ? Date.parse(remoteData.lastModifiedAt) : 0;
+      const localTime = state.lastModifiedAt ? Date.parse(state.lastModifiedAt) : 0;
+
+      if (state.expenses.length === 0 && remoteData.expenses.length > 0) {
+        applyRemoteBackupData(remoteData);
+        state.settings.gistLastSync = new Date().toISOString();
+        gistSyncStatus = 'synced';
+        saveData({ skipRemoteSync: true, preserveTimestamp: true });
+        updateGistStatusUI();
+        showToast(`Synced ${remoteData.expenses.length} expenses from Gist`);
+      } else if (remoteTime > localTime + 2000) {
+        applyRemoteBackupData(remoteData);
+        state.settings.gistLastSync = new Date().toISOString();
+        gistSyncStatus = 'synced';
+        saveData({ skipRemoteSync: true, preserveTimestamp: true });
+        updateGistStatusUI();
+        showToast('Updated entries from Gist');
+      }
+    } catch (e) {
+      // silent background check
+    }
+  }
+
+  async function connectAndSyncGist() {
+    const tokenInput = document.getElementById('settingsGistToken');
+    const gistIdInput = document.getElementById('settingsGistId');
+    const token = (tokenInput ? tokenInput.value : state.settings.gistToken || '').trim();
+    let gistId = (gistIdInput ? gistIdInput.value : state.settings.gistId || '').trim();
+
+    if (!token) {
+      showToast('Please enter a GitHub token with gist scope');
+      return;
+    }
+
+    const btn = document.getElementById('gistConnectBtn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+    }
+
+    state.settings.gistToken = token;
+    state.settings.gistId = gistId;
+
+    try {
+      await GistSyncService.getUser();
+
+      if (!gistId) {
+        const contentStr = JSON.stringify(buildJsonBackupPayload(false), null, 2);
+        const created = await GistSyncService.createGist(contentStr);
+        state.settings.gistId = created.id;
+        state.settings.gistLastSync = new Date().toISOString();
+        gistSyncStatus = 'synced';
+        saveData({ skipRemoteSync: true, preserveTimestamp: true });
+        renderSettingsView();
+        showToast('Created private hisaab_data.json Gist & synced!');
+      } else {
+        const gist = await GistSyncService.getGist(gistId);
+        const file = gist.files && (gist.files[GIST_FILENAME] || Object.values(gist.files)[0]);
+        let remoteData = null;
+        if (file && file.content) {
+          try {
+            remoteData = JSON.parse(file.content);
+          } catch (e) {
+            remoteData = null;
+          }
+        }
+
+        if (remoteData && Array.isArray(remoteData.expenses) && remoteData.expenses.length > 0) {
+          if (state.expenses.length === 0) {
+            applyRemoteBackupData(remoteData);
+            state.settings.gistLastSync = new Date().toISOString();
+            gistSyncStatus = 'synced';
+            saveData({ skipRemoteSync: true, preserveTimestamp: true });
+            renderSettingsView();
+            showToast(`Connected & pulled ${remoteData.expenses.length} expenses!`);
+          } else if (confirm(`Remote Gist has ${remoteData.expenses.length} expenses. Pull remote data onto this device?\n\nOK = Pull from Gist\nCancel = Overwrite Gist with this device's data`)) {
+            applyRemoteBackupData(remoteData);
+            state.settings.gistLastSync = new Date().toISOString();
+            gistSyncStatus = 'synced';
+            saveData({ skipRemoteSync: true, preserveTimestamp: true });
+            renderSettingsView();
+            showToast(`Pulled ${remoteData.expenses.length} expenses from Gist!`);
+          } else {
+            await pushToGist(false);
+            renderSettingsView();
+          }
+        } else {
+          await pushToGist(false);
+          renderSettingsView();
+        }
+      }
+    } catch (err) {
+      gistSyncStatus = 'error';
+      gistSyncError = err.message || 'Connection failed';
+      updateGistStatusUI();
+      showToast(`Gist error: ${gistSyncError}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = isGistConfigured() ? 'Sync Now' : 'Connect & Sync';
+      }
+    }
+  }
+
+  function disconnectGist() {
+    if (confirm('Disconnect GitHub Gist auto-sync? Local expenses on this device will remain safe.')) {
+      state.settings.gistToken = '';
+      state.settings.gistId = '';
+      state.settings.gistLastSync = '';
+      gistSyncStatus = 'idle';
+      gistSyncError = '';
+      saveData({ skipRemoteSync: true, preserveTimestamp: true });
+      renderSettingsView();
+      showToast('GitHub Gist auto-sync disconnected');
+    }
+  }
+
+  function updateGistStatusUI() {
+    const badge = document.getElementById('gistStatusBadge');
+    const lastInfo = document.getElementById('gistLastSyncInfo');
+    const pullBtn = document.getElementById('gistPullBtn');
+    const disconnectBtn = document.getElementById('gistDisconnectBtn');
+    const connectBtn = document.getElementById('gistConnectBtn');
+    const configured = isGistConfigured();
+
+    if (badge) {
+      if (!configured) {
+        badge.className = 'splitwise-status-tag';
+        badge.textContent = 'Not Connected';
+      } else if (gistSyncStatus === 'syncing') {
+        badge.className = 'splitwise-status-tag tag-pending';
+        badge.textContent = 'Syncing...';
+      } else if (gistSyncStatus === 'error') {
+        badge.className = 'splitwise-status-tag tag-error';
+        badge.textContent = 'Sync Error';
+      } else {
+        badge.className = 'splitwise-status-tag tag-connected';
+        badge.textContent = 'Auto-Sync On';
+      }
+    }
+
+    if (pullBtn) pullBtn.style.display = configured ? 'inline-flex' : 'none';
+    if (disconnectBtn) disconnectBtn.style.display = configured ? 'inline-block' : 'none';
+    if (connectBtn && !connectBtn.disabled) {
+      connectBtn.textContent = configured ? 'Sync Now' : 'Connect & Sync';
+    }
+
+    if (lastInfo) {
+      if (configured) {
+        lastInfo.style.display = 'block';
+        if (gistSyncStatus === 'error' && gistSyncError) {
+          lastInfo.textContent = `Error: ${gistSyncError}`;
+        } else if (state.settings.gistLastSync) {
+          const dt = new Date(state.settings.gistLastSync);
+          lastInfo.textContent = `Last synced to ${GIST_FILENAME} at ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        } else {
+          lastInfo.textContent = `Ready to sync ${GIST_FILENAME}`;
+        }
+      } else {
+        lastInfo.style.display = 'none';
+      }
     }
   }
 
@@ -1488,6 +2038,64 @@
         }).join('');
       }
     }
+
+    // GitHub Gist Auto-Sync UI
+    const gistTokenInput = document.getElementById('settingsGistToken');
+    if (gistTokenInput && document.activeElement !== gistTokenInput) {
+      gistTokenInput.value = state.settings.gistToken || '';
+    }
+    const gistIdInput = document.getElementById('settingsGistId');
+    if (gistIdInput && document.activeElement !== gistIdInput) {
+      gistIdInput.value = state.settings.gistId || '';
+    }
+    updateGistStatusUI();
+
+    // Local JSON File Auto-Save UI
+    const localBadge = document.getElementById('localJsonStatusBadge');
+    const localText = document.getElementById('localJsonStatusText');
+    const linkBtn = document.getElementById('linkLocalJsonBtn');
+    const resumeBtn = document.getElementById('resumeLocalJsonBtn');
+    const unlinkBtn = document.getElementById('unlinkLocalJsonBtn');
+
+    if (localText && linkBtn && resumeBtn && unlinkBtn && localBadge) {
+      if (localFileStatus === 'active' && localFileHandle) {
+        localBadge.style.display = 'inline-block';
+        localBadge.className = 'splitwise-status-tag tag-connected';
+        localBadge.textContent = serverJsonAvailable ? 'Disk + Server' : 'Disk Auto-Save';
+        localText.innerHTML = `Auto-saving every entry to <strong>${escapeHtml(localFileHandle.name)}</strong>${serverJsonAvailable ? ' and <code>hisaab_data.json</code> on local server' : ''}.`;
+        linkBtn.style.display = 'none';
+        resumeBtn.style.display = 'none';
+        unlinkBtn.style.display = 'inline-block';
+      } else if (localFileStatus === 'needs_permission' && localFileHandle) {
+        localBadge.style.display = 'inline-block';
+        localBadge.className = 'splitwise-status-tag tag-pending';
+        localBadge.textContent = 'Needs Permission';
+        localText.innerHTML = `Linked to <strong>${escapeHtml(localFileHandle.name)}</strong>. Tap Resume to grant write access for this session.`;
+        linkBtn.style.display = 'none';
+        resumeBtn.style.display = 'inline-block';
+        unlinkBtn.style.display = 'inline-block';
+      } else if (serverJsonAvailable) {
+        localBadge.style.display = 'inline-block';
+        localBadge.className = 'splitwise-status-tag tag-connected';
+        localBadge.textContent = 'Server Auto-Save';
+        localText.innerHTML = `Auto-saving every entry to <code>hisaab_data.json</code> via <code>server.py</code>.` + (localFileStatus !== 'unsupported' ? ' You can also link another file on disk.' : '');
+        linkBtn.style.display = localFileStatus !== 'unsupported' ? 'inline-block' : 'none';
+        resumeBtn.style.display = 'none';
+        unlinkBtn.style.display = 'none';
+      } else if (localFileStatus === 'unsupported') {
+        localBadge.style.display = 'none';
+        localText.innerHTML = 'Direct local disk auto-save requires Desktop Chrome/Edge or <code>server.py</code>. Use <strong>GitHub Gist Sync</strong> above for automatic JSON saving on iPhone.';
+        linkBtn.style.display = 'none';
+        resumeBtn.style.display = 'none';
+        unlinkBtn.style.display = 'none';
+      } else {
+        localBadge.style.display = 'none';
+        localText.innerHTML = 'Link a local <code>.json</code> file on Desktop Chrome/Edge to auto-write every entry directly to disk.';
+        linkBtn.style.display = 'inline-block';
+        resumeBtn.style.display = 'none';
+        unlinkBtn.style.display = 'none';
+      }
+    }
   }
 
   function updateNavBadges() {
@@ -2007,8 +2615,15 @@
 
       // Check for updates whenever the iPhone PWA resumes from background
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && swRegistration) {
-          swRegistration.update().catch(() => {});
+        if (document.visibilityState === 'visible') {
+          if (swRegistration) swRegistration.update().catch(() => {});
+          checkGistForNewerUpdates();
+        }
+      });
+    } else {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkGistForNewerUpdates();
         }
       });
     }
@@ -2367,9 +2982,33 @@
       showToast('Recurring template saved');
     });
 
+    // GitHub Gist Auto-Sync Actions
+    document.getElementById('gistConnectBtn')?.addEventListener('click', connectAndSyncGist);
+    document.getElementById('gistPullBtn')?.addEventListener('click', () => pullFromGist(false));
+    document.getElementById('gistDisconnectBtn')?.addEventListener('click', disconnectGist);
+
+    document.getElementById('settingsGistToken')?.addEventListener('change', (e) => {
+      state.settings.gistToken = e.target.value.trim();
+      saveData({ skipRemoteSync: true, preserveTimestamp: true });
+    });
+
+    document.getElementById('settingsGistId')?.addEventListener('change', (e) => {
+      state.settings.gistId = e.target.value.trim();
+      saveData({ skipRemoteSync: true, preserveTimestamp: true });
+    });
+
+    // Local JSON File Auto-Save Actions
+    document.getElementById('linkLocalJsonBtn')?.addEventListener('click', linkLocalJsonFile);
+    document.getElementById('resumeLocalJsonBtn')?.addEventListener('click', resumeLocalJsonFile);
+    document.getElementById('unlinkLocalJsonBtn')?.addEventListener('click', async () => {
+      await clearLocalFileHandle();
+      renderSettingsView();
+      showToast('Unlinked local JSON file');
+    });
+
     // Data Export & Import
     document.getElementById('exportDataBtn')?.addEventListener('click', () => {
-      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(state, null, 2));
+      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(buildJsonBackupPayload(true), null, 2));
       const downloadAnchor = document.createElement('a');
       downloadAnchor.setAttribute('href', dataStr);
       downloadAnchor.setAttribute('download', `hisaab_backup_${getTodayDateString()}.json`);
@@ -2406,8 +3045,12 @@
       reader.readAsText(file);
     });
 
-    // Initial render
+    // Initial render & background persistence setup
     render();
+    initLocalJsonPersistence();
+    if (isGistConfigured()) {
+      checkGistForNewerUpdates();
+    }
   });
 
 })();
