@@ -126,4 +126,5 @@ Under the **Settings** tab in the app:
 - **Flatmate Names**: Change names (e.g., "Shivam" & "Rahul"). All buttons, split calculations, and copy exports will update to use the configured names.
 - **Currency**: Switch between `₹`, `$`, `€`, `£`, etc.
 - **Static Monthly Templates**: Customize your monthly recurring templates, change their estimated amounts, or add new ones (e.g., Water Cans, Netflix, Newspaper, Cleaner, etc.).
+- **Merchants & Default Categories**: Configure your go-to merchants (e.g., Blinkit, Zepto, DMart, Bisleri, Urban Company) with default categories for 1-tap quick-picks and automatic categorization when logging expenses.
 - **Data Backup**: Export a JSON file of your expenses anytime, or restore from a previous backup.

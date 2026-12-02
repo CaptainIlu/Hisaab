@@ -31,6 +31,16 @@
     { id: 't_gas', title: 'Gas Cylinder', category: 'Gas Cylinder', defaultAmount: 950, dayOfMonth: 22, defaultPaidBy: 'flatmate', active: true }
   ];
 
+  const DEFAULT_MERCHANTS = [
+    { id: 'm_blinkit', name: 'Blinkit', defaultCategory: 'Groceries / Blinkit' },
+    { id: 'm_zepto', name: 'Zepto', defaultCategory: 'Groceries / Blinkit' },
+    { id: 'm_instamart', name: 'Swiggy Instamart', defaultCategory: 'Groceries / Blinkit' },
+    { id: 'm_bigbasket', name: 'BigBasket', defaultCategory: 'Groceries / Blinkit' },
+    { id: 'm_dmart', name: 'DMart', defaultCategory: 'Groceries / Blinkit' },
+    { id: 'm_bisleri', name: 'Bisleri', defaultCategory: 'Water Cans' },
+    { id: 'm_urban', name: 'Urban Company', defaultCategory: 'Repairs & Maintenance' }
+  ];
+
   // --- Nordic Paper Chart Palette ---
   const CHART_PALETTE = ['#0f766e', '#d97706', '#2563eb', '#7c3aed', '#be123c', '#4b5563', '#059669'];
 
@@ -38,6 +48,7 @@
   let state = {
     expenses: [],
     recurringTemplates: DEFAULT_RECURRING_TEMPLATES,
+    merchants: DEFAULT_MERCHANTS,
     processedRecurringMonths: {},
     dismissedRecurringBanners: {},
     skippedRecurring: {},
@@ -103,6 +114,7 @@
           ...parsed,
           settings: { ...state.settings, ...(parsed.settings || {}) },
           recurringTemplates: parsed.recurringTemplates || DEFAULT_RECURRING_TEMPLATES,
+          merchants: Array.isArray(parsed.merchants) ? parsed.merchants : DEFAULT_MERCHANTS,
           skippedRecurring: parsed.skippedRecurring || {}
         };
         // Ensure each template has a valid dayOfMonth
@@ -133,6 +145,7 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         expenses: state.expenses,
         recurringTemplates: state.recurringTemplates,
+        merchants: state.merchants,
         processedRecurringMonths: state.processedRecurringMonths,
         dismissedRecurringBanners: state.dismissedRecurringBanners,
         skippedRecurring: state.skippedRecurring || {},
@@ -1566,6 +1579,39 @@
         `;
       }).join('');
     }
+
+    // Merchants & Default Categories Manager
+    const mListEl = document.getElementById('merchantsList');
+    if (mListEl) {
+      if (!state.merchants || state.merchants.length === 0) {
+        mListEl.innerHTML = `<div style="font-size: 12px; color: var(--text-muted); padding: 8px 0;">No merchants configured yet. Tap "+ Add New" to add one.</div>`;
+      } else {
+        mListEl.innerHTML = state.merchants.map(m => {
+          const icon = getCategoryIcon(m.defaultCategory);
+          return `
+            <div class="template-item">
+              <div class="template-left" style="display: flex; align-items: center; gap: 10px;">
+                <div class="category-icon-box" style="width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;">
+                  ${getIconSvg(icon, 16)}
+                </div>
+                <div>
+                  <div class="template-name">${escapeHtml(m.name)}</div>
+                  <div class="template-info">Default: ${escapeHtml(m.defaultCategory)}</div>
+                </div>
+              </div>
+              <div class="template-actions">
+                <button class="icon-btn" title="Edit" onclick="window.flatsplit.editMerchant('${m.id}')">
+                  ${getIconSvg('edit', 16)}
+                </button>
+                <button class="icon-btn delete" title="Delete" onclick="window.flatsplit.deleteMerchant('${m.id}')">
+                  ${getIconSvg('trash', 16)}
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
   }
 
   function updateNavBadges() {
@@ -1581,7 +1627,80 @@
     }
   }
 
-  // --- Modal Sheets Handling ---
+  // --- Merchant Helpers & Modal Sheets Handling ---
+  let isCategoryManuallyEdited = false;
+
+  function findMatchingMerchant(text) {
+    if (!text || !state.merchants || state.merchants.length === 0) return null;
+    const lower = text.toLowerCase().trim();
+    if (!lower) return null;
+
+    // Sort by name length descending so specific names (e.g. "Swiggy Instamart") match first
+    const sorted = [...state.merchants]
+      .filter(m => m.name && m.name.trim())
+      .sort((a, b) => b.name.length - a.name.length);
+
+    return sorted.find(m => lower.includes(m.name.toLowerCase().trim())) || null;
+  }
+
+  function renderExpenseMerchantChips(currentTitle = '') {
+    const groupEl = document.getElementById('formMerchantQuickGroup');
+    const chipsEl = document.getElementById('formMerchantChips');
+    if (!groupEl || !chipsEl) return;
+
+    if (!state.merchants || state.merchants.length === 0) {
+      groupEl.style.display = 'none';
+      return;
+    }
+
+    groupEl.style.display = 'block';
+    const matched = findMatchingMerchant(currentTitle);
+
+    chipsEl.innerHTML = state.merchants.map(m => {
+      const isActive = matched && matched.id === m.id;
+      const icon = getCategoryIcon(m.defaultCategory);
+      return `
+        <button type="button" class="merchant-chip ${isActive ? 'active' : ''}" data-merchant-id="${m.id}">
+          ${getIconSvg(icon, 13)}
+          <span>${escapeHtml(m.name)}</span>
+        </button>
+      `;
+    }).join('');
+
+    chipsEl.querySelectorAll('.merchant-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const merchant = state.merchants.find(m => m.id === btn.dataset.merchantId);
+        if (!merchant) return;
+
+        const titleInput = document.getElementById('formExpenseTitle');
+        const catSelect = document.getElementById('formExpenseCategory');
+        const hintEl = document.getElementById('formMerchantMatchHint');
+
+        if (titleInput) {
+          const cur = titleInput.value.trim();
+          const curMatch = findMatchingMerchant(cur);
+          if (!cur || (curMatch && cur.toLowerCase() === curMatch.name.toLowerCase())) {
+            titleInput.value = merchant.name;
+          } else if (curMatch && cur.toLowerCase().startsWith(curMatch.name.toLowerCase() + ' - ')) {
+            titleInput.value = `${merchant.name}${cur.slice(curMatch.name.length)}`;
+          } else if (!cur.toLowerCase().includes(merchant.name.toLowerCase())) {
+            titleInput.value = `${merchant.name} - ${cur}`;
+          }
+        }
+
+        if (catSelect && merchant.defaultCategory) {
+          catSelect.value = merchant.defaultCategory;
+          isCategoryManuallyEdited = false;
+        }
+        if (hintEl) {
+          hintEl.textContent = `• ${merchant.name}`;
+        }
+
+        renderExpenseMerchantChips(titleInput ? titleInput.value : merchant.name);
+      });
+    });
+  }
+
   function openAddExpenseModal(expenseToEdit = null) {
     const sheet = document.getElementById('expenseModalBackdrop');
     if (!sheet) return;
@@ -1598,6 +1717,7 @@
     const notesInput = document.getElementById('formExpenseNotes');
     const deleteBtn = document.getElementById('formExpenseDeleteBtn');
     const skipBtn = document.getElementById('formExpenseSkipBtn');
+    const hintEl = document.getElementById('formMerchantMatchHint');
 
     // Populate category dropdown
     catSelect.innerHTML = DEFAULT_CATEGORIES.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
@@ -1609,8 +1729,10 @@
     `;
 
     if (skipBtn) skipBtn.style.display = 'none';
+    if (hintEl) hintEl.textContent = '';
 
     if (expenseToEdit) {
+      isCategoryManuallyEdited = true;
       titleEl.textContent = 'Edit Expense';
       idInput.value = expenseToEdit.id;
       if (tplIdInput) tplIdInput.value = expenseToEdit.recurringTemplateId || '';
@@ -1622,7 +1744,9 @@
       inSplitwiseCheck.checked = Boolean(expenseToEdit.inSplitwise);
       notesInput.value = expenseToEdit.notes || '';
       deleteBtn.style.display = 'block';
+      renderExpenseMerchantChips(expenseToEdit.title);
     } else {
+      isCategoryManuallyEdited = false;
       titleEl.textContent = 'Add Expense';
       idInput.value = '';
       if (tplIdInput) tplIdInput.value = '';
@@ -1634,6 +1758,7 @@
       inSplitwiseCheck.checked = false;
       notesInput.value = '';
       deleteBtn.style.display = 'none';
+      renderExpenseMerchantChips('');
     }
 
     sheet.classList.add('active');
@@ -1680,6 +1805,12 @@
     paidBySelect.value = tpl.defaultPaidBy || 'user';
     inSplitwiseCheck.checked = false;
     notesInput.value = tpl.notes || 'Monthly recurring flat bill';
+
+    isCategoryManuallyEdited = true;
+    const hintEl = document.getElementById('formMerchantMatchHint');
+    if (hintEl) hintEl.textContent = '';
+    const quickGroup = document.getElementById('formMerchantQuickGroup');
+    if (quickGroup) quickGroup.style.display = 'none';
 
     deleteBtn.style.display = 'none';
     if (skipBtn) {
@@ -1848,6 +1979,40 @@
     if (sheet) sheet.classList.remove('active');
   }
 
+  // --- Add/Edit Merchant Modal ---
+  function openMerchantModal(merchantToEdit = null) {
+    const sheet = document.getElementById('merchantModalBackdrop');
+    if (!sheet) return;
+
+    const idInput = document.getElementById('merchantId');
+    const nameInput = document.getElementById('merchantName');
+    const catSelect = document.getElementById('merchantCategory');
+
+    catSelect.innerHTML = DEFAULT_CATEGORIES.map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
+
+    if (merchantToEdit) {
+      document.getElementById('merchantModalTitle').textContent = 'Edit Merchant';
+      idInput.value = merchantToEdit.id;
+      nameInput.value = merchantToEdit.name;
+      catSelect.value = merchantToEdit.defaultCategory || 'Miscellaneous';
+    } else {
+      document.getElementById('merchantModalTitle').textContent = 'Add Merchant';
+      idInput.value = '';
+      nameInput.value = '';
+      catSelect.value = 'Groceries / Blinkit';
+    }
+
+    sheet.classList.add('active');
+    setTimeout(() => {
+      nameInput.focus();
+    }, 150);
+  }
+
+  function closeMerchantModal() {
+    const sheet = document.getElementById('merchantModalBackdrop');
+    if (sheet) sheet.classList.remove('active');
+  }
+
   // --- Toast ---
   function showToast(message) {
     const container = document.getElementById('toastContainer');
@@ -1920,6 +2085,18 @@
         saveData();
         render();
         showToast('Recurring template removed');
+      }
+    },
+    editMerchant: function (id) {
+      const m = (state.merchants || []).find(x => x.id === id);
+      if (m) openMerchantModal(m);
+    },
+    deleteMerchant: function (id) {
+      if (confirm('Delete this merchant?')) {
+        state.merchants = (state.merchants || []).filter(x => x.id !== id);
+        saveData();
+        render();
+        showToast('Merchant removed');
       }
     }
   };
@@ -2156,6 +2333,70 @@
     document.getElementById('addNewTemplateBtn')?.addEventListener('click', () => openTemplateModal());
     document.getElementById('closeTemplateModalBtn')?.addEventListener('click', closeTemplateModal);
 
+    // Expense Title Auto-Match & Manual Category Flag
+    document.getElementById('formExpenseTitle')?.addEventListener('input', (e) => {
+      const val = e.target.value;
+      const matched = findMatchingMerchant(val);
+      const catSelect = document.getElementById('formExpenseCategory');
+      const hintEl = document.getElementById('formMerchantMatchHint');
+
+      renderExpenseMerchantChips(val);
+
+      if (!isCategoryManuallyEdited) {
+        if (matched && catSelect) {
+          catSelect.value = matched.defaultCategory;
+          if (hintEl) hintEl.textContent = `• Auto-selected for ${matched.name}`;
+        } else if (hintEl) {
+          hintEl.textContent = '';
+        }
+      }
+    });
+
+    document.getElementById('formExpenseCategory')?.addEventListener('change', () => {
+      isCategoryManuallyEdited = true;
+      const hintEl = document.getElementById('formMerchantMatchHint');
+      if (hintEl) hintEl.textContent = '';
+    });
+
+    // Add / Save Merchant
+    document.getElementById('addNewMerchantBtn')?.addEventListener('click', () => openMerchantModal());
+    document.getElementById('closeMerchantModalBtn')?.addEventListener('click', closeMerchantModal);
+
+    document.getElementById('merchantForm')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const id = document.getElementById('merchantId').value;
+      const name = document.getElementById('merchantName').value.trim();
+      const defaultCategory = document.getElementById('merchantCategory').value;
+
+      if (!name) return;
+
+      state.merchants = state.merchants || [];
+      const duplicate = state.merchants.find(m => m.name.toLowerCase() === name.toLowerCase() && m.id !== id);
+      if (duplicate) {
+        alert(`Merchant "${name}" already exists.`);
+        return;
+      }
+
+      if (id) {
+        const m = state.merchants.find(x => x.id === id);
+        if (m) {
+          m.name = name;
+          m.defaultCategory = defaultCategory;
+        }
+      } else {
+        state.merchants.push({
+          id: 'm_' + Date.now(),
+          name,
+          defaultCategory
+        });
+      }
+
+      saveData();
+      closeMerchantModal();
+      render();
+      showToast('Merchant saved');
+    });
+
     document.getElementById('templateForm')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const id = document.getElementById('tplId').value;
@@ -2214,7 +2455,12 @@
         try {
           const imported = JSON.parse(event.target.result);
           if (imported && Array.isArray(imported.expenses)) {
-            state = { ...state, ...imported };
+            state = {
+              ...state,
+              ...imported,
+              settings: { ...state.settings, ...(imported.settings || {}) },
+              merchants: Array.isArray(imported.merchants) ? imported.merchants : DEFAULT_MERCHANTS
+            };
             saveData();
             render();
             showToast('Data imported successfully!');

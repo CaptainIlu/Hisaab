@@ -1,5 +1,5 @@
 // Service Worker for Hisaab PWA
-const CACHE_NAME = 'hisaab-v5';
+const CACHE_NAME = 'hisaab-v6';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

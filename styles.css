@@ -1057,6 +1057,52 @@ html, body {
   border-color: var(--border-focus);
 }
 
+/* Quick Merchant Chips in Expense Sheet */
+.merchant-chips-bar {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 4px 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.merchant-chips-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.merchant-chip {
+  background-color: var(--bg-surface-raised);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 11px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+.merchant-chip:active {
+  transform: scale(0.96);
+}
+
+.merchant-chip.active {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  border-color: var(--accent-primary);
+}
+
+.merchant-match-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent-text);
+  margin-left: 6px;
+}
+
 .amount-input-box {
   position: relative;
   display: flex;
