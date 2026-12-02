@@ -130,8 +130,9 @@
         });
         state.settings.theme = 'nordic-paper';
       } else {
-        // First run: load initial sample month data so the user sees immediate value
-        seedInitialData();
+        // First run: start with an empty expense list (never insert sample/dummy expenses)
+        state.expenses = [];
+        saveData();
       }
       applyTheme();
     } catch (e) {
@@ -154,131 +155,6 @@
     } catch (e) {
       console.error('Failed to save data:', e);
     }
-  }
-
-  function seedInitialData() {
-    const curMonth = state.currentMonth;
-    state.expenses = [
-      {
-        id: 'exp_1',
-        title: 'Society Maintenance',
-        amount: 2500,
-        date: `${curMonth}-01`,
-        month: curMonth,
-        category: 'Society Dues',
-        paidBy: 'user',
-        split: 'equal',
-        inSplitwise: true,
-        isRecurring: true,
-        notes: 'Monthly flat maintenance'
-      },
-      {
-        id: 'exp_2',
-        title: 'Electricity Bill',
-        amount: 1780,
-        date: `${curMonth}-03`,
-        month: curMonth,
-        category: 'Electricity Bill',
-        paidBy: 'user',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: true,
-        notes: 'October-November power bill'
-      },
-      {
-        id: 'exp_3',
-        title: 'Maid Salary',
-        amount: 3000,
-        date: `${curMonth}-05`,
-        month: curMonth,
-        category: 'Maid',
-        paidBy: 'user',
-        split: 'equal',
-        inSplitwise: true,
-        isRecurring: true,
-        notes: 'Monthly cleaning'
-      },
-      {
-        id: 'exp_4',
-        title: 'Cook Salary',
-        amount: 4000,
-        date: `${curMonth}-05`,
-        month: curMonth,
-        category: 'Cook',
-        paidBy: 'flatmate',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: true,
-        notes: 'Monthly cooking charges'
-      },
-      {
-        id: 'exp_5',
-        title: 'Gas Cylinder',
-        amount: 950,
-        date: `${curMonth}-08`,
-        month: curMonth,
-        category: 'Gas Cylinder',
-        paidBy: 'flatmate',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: true,
-        notes: 'Indane 14.2kg'
-      },
-      {
-        id: 'exp_6',
-        title: 'Blinkit Cleaning & Snacks',
-        amount: 640,
-        date: `${curMonth}-08`,
-        month: curMonth,
-        category: 'Groceries / Blinkit',
-        paidBy: 'user',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: false,
-        notes: 'Detergent, trash bags & biscuits'
-      },
-      {
-        id: 'exp_7',
-        title: 'Zepto Daily Essentials',
-        amount: 480,
-        date: `${curMonth}-12`,
-        month: curMonth,
-        category: 'Groceries / Blinkit',
-        paidBy: 'flatmate',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: false,
-        notes: 'Eggs, bread, butter & curd'
-      },
-      {
-        id: 'exp_8',
-        title: 'Supermarket Groceries',
-        amount: 1450,
-        date: `${curMonth}-19`,
-        month: curMonth,
-        category: 'Groceries / Blinkit',
-        paidBy: 'user',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: false,
-        notes: 'Rice, oil, spices & pulses'
-      },
-      {
-        id: 'exp_9',
-        title: 'Fresh Vegetables & Milk',
-        amount: 380,
-        date: `${curMonth}-24`,
-        month: curMonth,
-        category: 'Groceries / Blinkit',
-        paidBy: 'flatmate',
-        split: 'equal',
-        inSplitwise: false,
-        isRecurring: false,
-        notes: 'Local market weekly veggies'
-      }
-    ];
-    state.processedRecurringMonths[curMonth] = true;
-    saveData();
   }
 
   // --- SVG Icons Provider ---
