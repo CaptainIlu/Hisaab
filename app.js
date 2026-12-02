@@ -2105,12 +2105,68 @@
   document.addEventListener('DOMContentLoaded', () => {
     loadData();
 
-    // Register Service Worker for PWA
+    // Register Service Worker for PWA with automatic update checks
+    let swRegistration = null;
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(err => {
+      let refreshing = false;
+      const hadController = Boolean(navigator.serviceWorker.controller);
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || refreshing) return;
+        const anyModalOpen = Boolean(document.querySelector('.sheet-backdrop.active'));
+        if (!anyModalOpen) {
+          refreshing = true;
+          window.location.reload();
+        } else {
+          showToast('Update ready — reload app when done');
+        }
+      });
+
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        swRegistration = reg;
+        reg.update().catch(() => {});
+      }).catch(err => {
         console.warn('Service Worker registration skipped or failed:', err);
       });
+
+      // Check for updates whenever the iPhone PWA resumes from background
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && swRegistration) {
+          swRegistration.update().catch(() => {});
+        }
+      });
     }
+
+    document.getElementById('checkUpdateBtn')?.addEventListener('click', async () => {
+      const btn = document.getElementById('checkUpdateBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Checking...';
+      }
+      try {
+        if (swRegistration) {
+          await swRegistration.update();
+          if (swRegistration.waiting) {
+            swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            showToast('Updating to latest version...');
+            setTimeout(() => window.location.reload(), 400);
+            return;
+          }
+          // Force reload bypassing cache if user explicitly requested update check
+          showToast('Refreshing app...');
+          setTimeout(() => window.location.reload(), 350);
+        } else {
+          window.location.reload();
+        }
+      } catch (err) {
+        showToast('Offline — using cached version');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Check for App Update';
+        }
+      }
+    });
 
     // Tab Navigation
     document.querySelectorAll('.nav-tab').forEach(tab => {
